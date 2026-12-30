@@ -4,6 +4,11 @@ on:
   push:
   pull_request:
   workflow_dispatch:
+    inputs:
+      macos_arm64:
+        description: Run macOS checks on Apple Silicon instead of Intel
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -13,7 +18,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, macos-latest, ubuntu-latest]
+        # Hosted arm64 jobs repeatedly expired in the queue before checkout.
+        os:
+          - windows-latest
+          - ${{ inputs.macos_arm64 && 'macos-latest' || 'macos-26-intel' }}
+          - ubuntu-latest
         node: ['22.22.2', '24.15.0', '26.0.0']
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
