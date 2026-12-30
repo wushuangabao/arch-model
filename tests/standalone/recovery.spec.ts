@@ -1,6 +1,7 @@
 import { it, expect } from 'vitest'
 import { join } from 'node:path'
-import { existsSync, cpSync, readFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
+import { cp } from 'node:fs/promises'
 import { person, base, path, workspace } from './scenario.ts'
 import { put } from './fixtures.ts'
 
@@ -140,7 +141,7 @@ it('C28: explicit conflict recovery pauses remaining approvals and invalidates h
     diagrams: [{ path, revision: (await w.candidate()).revision }],
   })
   const dir = join(w.ws.archRoot, '.evolve')
-  for (const id of ['beta', 'gamma']) cpSync(join(dir, 'alpha'), join(dir, id), { recursive: true })
+  for (const id of ['beta', 'gamma']) await cp(join(dir, 'alpha'), join(dir, id), { recursive: true })
   expect((await w.run('recovery_list', {}, person)).conflicting).toHaveLength(3)
   for (const proposalId of ['beta', 'gamma']) {
     const isolate = { proposalId, action: 'isolate' }

@@ -1,5 +1,6 @@
 import { expect, it } from 'vitest'
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { cp } from 'node:fs/promises'
 import { join } from 'node:path'
 import { Engine } from '../../packages/core/engine.ts'
 import type { Actor } from '../../packages/core/strict.ts'
@@ -817,12 +818,11 @@ it('A11 A20: copying a working directory never carries a live approval or handof
     diagrams: [{ path, revision: (await formal()).revision }],
   })
   await act('approve')
-  const { cpSync } = await import('node:fs')
   const dest = fixture({ [path]: base })
-  cpSync(ws.archRoot, dest.ws.archRoot, { recursive: true })
+  await cp(ws.archRoot, dest.ws.archRoot, { recursive: true })
   const other = new Engine(dest.ws, { writer: true })
-  cpSync(ws.tasks, dest.ws.tasks, { recursive: true })
   try {
+    await cp(ws.tasks, dest.ws.tasks, { recursive: true })
     expect(await other.run('get_status', {}, person)).toMatchObject({ recoveryRequired: true, items: [] })
     expect(await other.run('get_diagram', { path }, agent)).toMatchObject({ body: base })
     await expect(other.run('task_check', { taskId }, agent)).rejects.toMatchObject({ code: 'TASK_STALE' })

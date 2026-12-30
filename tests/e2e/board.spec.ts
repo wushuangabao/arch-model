@@ -1,7 +1,8 @@
-import { test as base, expect, type Page } from '@playwright/test'
+import { test as base, expect, type Page, type Response } from '@playwright/test'
 import { spawn, execFileSync } from 'node:child_process'
 import { once } from 'node:events'
-import { cpSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync, existsSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync, existsSync } from 'node:fs'
+import { cp } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { createInterface } from 'node:readline'
@@ -34,13 +35,19 @@ async function draft(page: Page, scope = 'context.mmd', id = 'inspect') {
   await page.getByText('创建草案', { exact: true }).click()
   await expect(page.locator('.phase')).toHaveText('草案')
 }
-const test = base.extend<{ project: string; withGit: boolean | 'unborn'; sessionLoss: boolean }>({
+const test = base.extend<{
+  project: string
+  withGit: boolean | 'unborn'
+  sessionLoss: boolean
+  httpErrors: Response[]
+}>({
   withGit: [false, { option: true }],
   sessionLoss: [false, { option: true }],
-  project: async ({ page, withGit, sessionLoss }, use) => {
+  httpErrors: async ({}, use) => use([]),
+  project: async ({ page, withGit, sessionLoss, httpErrors }, use) => {
     const root = mkdtempSync(join(tmpdir(), 'arch-e2e-')),
       project = join(root, '战斗样例')
-    cpSync(resolve(process.env.ARCH_MODEL_SAMPLE ?? 'examples/battle-game'), project, { recursive: true })
+    await cp(resolve(process.env.ARCH_MODEL_SAMPLE ?? 'examples/battle-game'), project, { recursive: true })
     if (withGit) {
       const git = gitFor(project)
       git('init', '-q', '-b', 'main')
@@ -63,8 +70,7 @@ const test = base.extend<{ project: string; withGit: boolean | 'unborn'; session
     page.on('pageerror', (e) => errors.push(e.message))
     page.on('response', (res) => {
       if (sessionLoss && res.status() === 401) return
-      if (res.status() >= 400)
-        errors.push(res.status() + ' ' + new URL(res.url()).pathname + new URL(res.url()).search)
+      if (res.status() >= 400) httpErrors.push(res)
     })
     page.on('console', (msg) => {
       if (msg.type() === 'error') console.error(msg.text().slice(0, 300))
@@ -81,6 +87,7 @@ const test = base.extend<{ project: string; withGit: boolean | 'unborn'; session
       await expect(page.locator('.picture svg').first()).toBeVisible()
       await use(project)
       expect(errors).toEqual([])
+      expect(httpErrors.map((res) => res.status() + ' ' + res.url())).toEqual([])
     } finally {
       await page.close()
       if (child.exitCode === null && child.signalCode === null) {
@@ -102,7 +109,7 @@ test('A01, A03, A40: selection, feedback, navigation, live changes and responsiv
   await page
     .locator('[data-arch-node-id="Skill"]')
     .first()
-    .click({ modifiers: ['Control'] })
+    .click({ modifiers: ['ControlOrMeta'] })
   await expect(page.locator('.targeting')).toContainText('Attack、Skill')
   await page.getByLabel('新增批注内容').fill('浏览器多选验证')
   await page.getByRole('button', { name: '发布', exact: true }).click()
@@ -538,6 +545,7 @@ test('R-08: damaged and cleared candidates show a read-only formal preview until
   page,
   project,
   context,
+  httpErrors,
 }) => {
   const formal = join(project, '.arch/context.mmd'),
     before = readFileSync(formal, 'utf8')
@@ -548,12 +556,25 @@ test('R-08: damaged and cleared candidates show a read-only formal preview until
   await expect(page.locator('.picture')).toContainText('仅候选')
   const filename = join(project, '.arch/.evolve/inspect/.lifecycle.json')
   const original = readFileSync(filename)
+  expect(httpErrors).toHaveLength(0)
   writeFileSync(filename, '{invalid')
   await expect(page.locator('.banner')).toContainText('已损坏')
   await expect(page.locator('.picture')).toContainText('战斗控制器')
   await expect(page.getByLabel('当前视图')).toHaveValue('inspect')
   await expect(page.getByTitle('编辑图谱')).toBeDisabled()
   await expect(page.getByTitle('交接给 Agent')).toBeDisabled()
+  // An in-flight snapshot may have read a valid status just before the corruption.
+  for (const res of httpErrors.splice(0)) {
+    const url = new URL(res.url())
+    expect(res.request().method()).toBe('GET')
+    expect(res.status()).toBe(422)
+    expect([
+      '/api/v1/tree?proposalId=inspect',
+      '/api/v1/proposals/inspect/progress',
+      '/api/v1/diagram?path=context.mmd&proposalId=inspect',
+    ]).toContain(url.pathname + url.search)
+    expect(await res.json()).toMatchObject({ ok: false, error: { code: 'CANDIDATE_INVALID' } })
+  }
   writeFileSync(filename, original)
   await expect(page.locator('.picture')).toContainText('仅候选')
   await expect(page.getByTitle('编辑图谱')).toBeEnabled()
@@ -654,6 +675,10 @@ test.describe('R-08 Git watcher', () => {
     await expect(page.locator('.picture')).toContainText('核验控制器')
     await page.getByRole('button', { name: '差异', exact: true }).click()
     const title = page.locator('.diff-title')
+    await expect(title).toContainText('暂存 . / 工作区 M')
+    git('add', '.arch')
+    await expect(title).toContainText('暂存 M / 工作区 .')
+    git('restore', '--staged', '.arch')
     await expect(title).toContainText('暂存 . / 工作区 M')
     git('add', '.arch')
     await expect(title).toContainText('暂存 M / 工作区 .')

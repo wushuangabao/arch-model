@@ -1,6 +1,7 @@
 import fastify, { type FastifyRequest } from 'fastify'
 import type { ServerResponse } from 'node:http'
 import { randomBytes } from 'node:crypto'
+import { once } from 'node:events'
 import { readFileSync, unlinkSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -55,12 +56,18 @@ export async function start(
     sequence = 0,
     inFlight = 0
   let timer: ReturnType<typeof setTimeout> | undefined
-  const watcher = watch([ws.archRoot, ...gitWatchFiles(ws)], {
+  const watcher = watch(ws.archRoot, {
     ignoreInitial: true,
     followSymlinks: false,
     atomic: true,
     ignored: (p) => p.includes('.arch-tmp-'),
   })
+  // Git replaces the index by rename. Poll just the Git metadata so that
+  // a watch on the old inode cannot miss subsequent staging operations.
+  const gitFiles = gitWatchFiles(ws)
+  const watchers = [watcher]
+  if (gitFiles.length)
+    watchers.push(watch(gitFiles, { ignoreInitial: true, followSymlinks: false, usePolling: true, interval: 300 }))
   const frame = (res: ServerResponse, kind: string, value: unknown) => {
     if (!res.destroyed && !res.writableEnded) {
       if (res.writableLength > 4 * 1024 * 1024) res.destroy()
@@ -94,9 +101,11 @@ export async function start(
       for (const [res, id] of streams) void refresh('changed', res, id)
     }, 90)
   }
-  watcher.on('all', changed).on('error', (error) => {
-    for (const [res, id] of streams) frame(res, 'error', notice(id, asProblem(error)))
-  })
+  for (const source of watchers) {
+    source.on('all', changed).on('error', (error) => {
+      for (const [res, id] of streams) frame(res, 'error', notice(id, asProblem(error)))
+    })
+  }
   function ticket() {
     ws.verify()
     const tokenValue = token()
@@ -273,7 +282,7 @@ export async function start(
     detach?.()
     for (const res of streams.keys()) res.end()
     try {
-      await watcher.close()
+      await Promise.all(watchers.map((source) => source.close()))
       await app.close()
       const info = read(discovery)
       if (info && JSON.parse(info).instanceId === instanceId) unlinkSync(discovery)
@@ -283,6 +292,8 @@ export async function start(
   }
   const info: Discovery = { ...identity(), secret, port }
   try {
+    // The first SSE snapshot must not race the initial ignoreInitial scan.
+    await Promise.all(watchers.map((source) => once(source, 'ready')))
     address = await app.listen({ host: '127.0.0.1', port: opts.port ?? 0 })
     port = Number(new URL(address).port)
     ws.verify()
