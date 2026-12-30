@@ -11,6 +11,7 @@ export default defineConfig({
     ],
     testTimeout: 30_000,
     hookTimeout: 30_000,
-    maxWorkers: 3,
+    // Avoid simultaneous cold starts of multiple Mermaid/JSDOM workers on hosted Macs.
+    maxWorkers: process.env.GITHUB_ACTIONS && process.platform === 'darwin' ? 1 : 3,
   },
 })

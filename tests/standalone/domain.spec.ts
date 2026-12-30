@@ -23,7 +23,7 @@ it('R-06: both sides of a rendered compound edge support reviews', async () => {
     expectedRevision: diagram.revision,
   })
   expect((await formal()).reviews[0].targets).toEqual(['B', 'D'])
-  expect(await run('diagram_check', {})).toMatchObject({ passed: true })
+  expect(await run('diagram_check', {})).toMatchObject({ passed: true, failures: [] })
 })
 it('A03-05,A13,A17: sparse candidate reviews, stale replies, idempotent retries', async () => {
   const { run, change, human, proposalId, versions, create, formal, candidate, ws } = workspace()

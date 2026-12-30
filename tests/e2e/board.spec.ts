@@ -566,13 +566,21 @@ test('R-08: damaged and cleared candidates show a read-only formal preview until
   // An in-flight snapshot may have read a valid status just before the corruption.
   for (const res of httpErrors.splice(0)) {
     const url = new URL(res.url())
+    const endpoint = url.pathname + url.search
     expect(res.request().method()).toBe('GET')
-    expect(res.status()).toBe(422)
+    // Progress rechecks its input revision after validation. If the lifecycle
+    // changes during that check, the server rejects the stale result with 409.
+    if (res.status() === 409) {
+      expect(endpoint).toBe('/api/v1/proposals/inspect/progress')
+      expect(await res.json()).toMatchObject({ ok: false, error: { code: 'REVISION_CONFLICT' } })
+      continue
+    }
+    expect(res.status(), endpoint).toBe(422)
     expect([
       '/api/v1/tree?proposalId=inspect',
       '/api/v1/proposals/inspect/progress',
       '/api/v1/diagram?path=context.mmd&proposalId=inspect',
-    ]).toContain(url.pathname + url.search)
+    ]).toContain(endpoint)
     expect(await res.json()).toMatchObject({ ok: false, error: { code: 'CANDIDATE_INVALID' } })
   }
   writeFileSync(filename, original)
@@ -596,6 +604,30 @@ test('R-08: damaged and cleared candidates show a read-only formal preview until
     await other.close()
   }
 })
+// Hold the reconnect until the draft has loaded, even when its first snapshot
+// takes longer than the browser's EventSource retry delay.
+async function interruptDraftStream(page: Page, beforeReconnect?: () => Promise<void>) {
+  let calls = 0
+  let reconnect!: () => void
+  const offline = new Promise<void>((resolve) => {
+    reconnect = resolve
+  })
+  await page.route('**/api/v1/events?proposalId=inspect', async (route) => {
+    if (++calls === 1)
+      return route.fulfill({ status: 200, contentType: 'text/event-stream', body: ': disconnected\n\n' })
+    await offline
+    await beforeReconnect?.()
+    await route.continue()
+  })
+  try {
+    await draft(page)
+    await expect(page.locator('.live.off')).toBeVisible()
+    await expect(page.getByTitle('编辑图谱')).toBeDisabled()
+  } finally {
+    reconnect()
+  }
+  await expect.poll(() => calls).toBeGreaterThanOrEqual(2)
+}
 test.describe('R-08 session expiry', () => {
   test.use({ sessionLoss: true })
   test('ordinary requests mark stale sessions read only', async ({ page, project, context }) => {
@@ -614,43 +646,16 @@ test.describe('R-08 session expiry', () => {
     context,
   }) => {
     expect(project).toBeTruthy()
-    let calls = 0
-    await page.route('**/api/v1/events?proposalId=inspect', async (route) => {
-      if (++calls === 1)
-        return route.fulfill({ status: 200, contentType: 'text/event-stream', body: ': disconnected\n\n' })
-      await context.clearCookies()
-      await route.continue()
-    })
-    await draft(page)
+    await interruptDraftStream(page, () => context.clearCookies())
     await expect(page.locator('.banner')).toContainText('arch-model open')
     await expect(page.getByTitle('编辑图谱')).toBeDisabled()
-    expect(calls).toBeGreaterThanOrEqual(2)
   })
 })
 test('R-08: recover from an interrupted event stream after a fresh snapshot', async ({ page, project }) => {
   expect(project).toBeTruthy()
-  let count = 0
-  // Keep the retry pending until the offline UI has been observed, even on a slow draft load.
-  let reconnect!: () => void
-  const offline = new Promise<void>((resolve) => {
-    reconnect = resolve
-  })
-  await page.route('**/api/v1/events?proposalId=inspect', async (route) => {
-    if (++count === 1)
-      return route.fulfill({ status: 200, contentType: 'text/event-stream', body: ': now disconnected\n\n' })
-    await offline
-    await route.continue()
-  })
-  try {
-    await draft(page)
-    await expect(page.locator('.live.off')).toBeVisible()
-    await expect(page.getByTitle('编辑图谱')).toBeDisabled()
-  } finally {
-    reconnect()
-  }
+  await interruptDraftStream(page)
   await expect(page.locator('.statusbar')).toContainText('已连接')
   await expect(page.getByTitle('编辑图谱')).toBeEnabled()
-  expect(count).toBeGreaterThanOrEqual(2)
 })
 test.describe('R2-03 Git watcher before the first commit', () => {
   test.use({ withGit: 'unborn' })
